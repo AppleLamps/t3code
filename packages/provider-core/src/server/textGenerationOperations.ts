@@ -7,6 +7,7 @@ import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/s
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
 import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { ProjectInstructionsLoader } from "./textGenerationPolicy.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
@@ -125,6 +126,8 @@ export function fromRunner(
     readonly timesResponse?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
+    /** The runner's CLI loads the repository's instruction files from `cwd`, so prompts skip them. */
+    readonly loadsProjectInstructions?: ProjectInstructionsLoader;
   },
 ): ProviderTextGeneration {
   const run: Runner = options?.timesResponse
@@ -144,6 +147,7 @@ export function fromRunner(
         stagedPatch: input.stagedPatch,
         includeBranch: input.includeBranch === true,
         policy: input.policy,
+        projectInstructionsLoader: options?.loadsProjectInstructions,
       }),
     });
     return {
@@ -169,6 +173,7 @@ export function fromRunner(
         diffSummary: input.diffSummary,
         diffPatch: input.diffPatch,
         policy: input.policy,
+        projectInstructionsLoader: options?.loadsProjectInstructions,
         changeRequestTemplate: input.changeRequestTemplate,
         threadContext: input.threadContext,
         producedBy: input.producedBy,
