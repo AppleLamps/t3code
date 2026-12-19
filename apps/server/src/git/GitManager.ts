@@ -470,6 +470,7 @@ function isPullRequestWorktreeLocalBranchName(branch: string): boolean {
 }
 
 const isCommitSha = (value: string) => /^[0-9a-f]{7,64}$/i.test(value);
+const AGENTS_MD_IMPORT = /^[ \t]*@(?:\.\/)?AGENTS\.md[ \t]*$/m;
 
 function resolvePullRequestWorktreeLocalBranchName(
   pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
@@ -1229,6 +1230,21 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => []),
       );
 
+  // Codex reads AGENTS.override.md in its place; Claude reads CLAUDE.md, which may import it.
+  const agentsMdLoaders = Effect.fn("GitManager.agentsMdLoaders")(function* (
+    cwd: string,
+    agentsMd: string,
+  ) {
+    const overridden = yield* fileSystem
+      .exists(path.join(cwd, "AGENTS.override.md"))
+      .pipe(Effect.orElseSucceed(() => true));
+    const claudeMd = yield* readRepositoryInstructions(cwd, "CLAUDE.md");
+    return [
+      ...(overridden ? [] : ["codex" as const]),
+      ...(claudeMd === agentsMd || AGENTS_MD_IMPORT.test(claudeMd) ? ["claude" as const] : []),
+    ];
+  });
+
   const resolveStylePolicy = Effect.fn("GitManager.resolveStylePolicy")(function* (
     cwd: string,
     settings: SourceControlTextGenerationSettings,
@@ -1247,34 +1263,21 @@ export const make = Effect.gen(function* () {
         );
       case "repo_conventions": {
         const subjects = yield* readRecentCommitSubjects(cwd);
-        const agentInstructions = yield* readRepositoryInstructions(cwd, "AGENTS.md");
-        const isClaudeWriter =
-          settings.modelSelection.instanceId === "claudeAgent" ||
-          (yield* providerRegistry.getProviders).some(
-            (provider) =>
-              provider.instanceId === settings.modelSelection.instanceId &&
-              provider.driver === "claudeAgent",
-          );
-        const claudeInstructions = isClaudeWriter
-          ? yield* readRepositoryInstructions(cwd, "CLAUDE.md")
-          : "";
-        const examples = [
-          ...(subjects.length > 0
-            ? [["Recent commit subjects from this repository:", ...subjects].join("\n")]
-            : []),
-          ...(agentInstructions ? [`Local AGENTS.md:\n${agentInstructions}`] : []),
-          // CLAUDE.md is often a symlink or copy of AGENTS.md; skip the duplicate.
-          ...(claudeInstructions && claudeInstructions !== agentInstructions
-            ? [`Local CLAUDE.md:\n${claudeInstructions}`]
-            : []),
-        ].join("\n\n");
-        if (!examples) {
-          return repositoryConventionsTextGenerationPolicy;
-        }
-        return {
+        const agentsMd = yield* readRepositoryInstructions(cwd, "AGENTS.md");
+        const policy = {
           ...repositoryConventionsTextGenerationPolicy,
-          commitInstructions: `${repositoryConventionsTextGenerationPolicy.commitInstructions}\n\n${examples}`,
-          changeRequestInstructions: `${repositoryConventionsTextGenerationPolicy.changeRequestInstructions}\n\n${examples}`,
+          ...(agentsMd
+            ? { agentsMd: { text: agentsMd, loadedBy: yield* agentsMdLoaders(cwd, agentsMd) } }
+            : {}),
+        };
+        if (subjects.length === 0) {
+          return policy;
+        }
+        const examples = ["Recent commit subjects from this repository:", ...subjects].join("\n");
+        return {
+          ...policy,
+          commitInstructions: `${policy.commitInstructions}\n\n${examples}`,
+          changeRequestInstructions: `${policy.changeRequestInstructions}\n\n${examples}`,
         };
       }
     }

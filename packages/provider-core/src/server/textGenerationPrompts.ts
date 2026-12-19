@@ -5,7 +5,10 @@ import type { BranchNamingOptions, ChatAttachment } from "@t3tools/contracts";
 
 import { limitSection } from "./textGenerationUtils.ts";
 import type { ReviewGuideStackLayer } from "./textGeneration.ts";
-import type { TextGenerationPolicy } from "@t3tools/provider-core/server/textGenerationPolicy";
+import type {
+  ProjectInstructionsLoader,
+  TextGenerationPolicy,
+} from "@t3tools/provider-core/server/textGenerationPolicy";
 
 const EARLIER_CONTENT_TRUNCATION_MARKER = "[Earlier content truncated]\n\n";
 
@@ -17,12 +20,26 @@ function policyInstruction(
   return trimmed ? ["", heading, limitSection(trimmed, 20_000)] : [];
 }
 
+function withAgentsMd(
+  instructions: string | undefined,
+  policy: TextGenerationPolicy | undefined,
+  loader: ProjectInstructionsLoader | undefined,
+): string | undefined {
+  const agentsMd = policy?.agentsMd;
+  if (!agentsMd?.text || (loader !== undefined && agentsMd.loadedBy.includes(loader))) {
+    return instructions;
+  }
+  const section = `Local AGENTS.md:\n${agentsMd.text}`;
+  return instructions ? `${instructions}\n\n${section}` : section;
+}
+
 export interface CommitMessagePromptInput {
   branch: string | null;
   stagedSummary: string;
   stagedPatch: string;
   includeBranch?: boolean;
   policy?: TextGenerationPolicy | undefined;
+  projectInstructionsLoader?: ProjectInstructionsLoader | undefined;
 }
 
 export function buildCommitMessagePrompt(input: CommitMessagePromptInput) {
@@ -40,7 +57,9 @@ export function buildCommitMessagePrompt(input: CommitMessagePromptInput) {
       ? ["- branch must be a short semantic git branch fragment for this change"]
       : []),
     "- capture the primary user-visible or developer-visible change",
-    ...policyInstruction(input.policy?.commitInstructions),
+    ...policyInstruction(
+      withAgentsMd(input.policy?.commitInstructions, input.policy, input.projectInstructionsLoader),
+    ),
     "",
     `Branch: ${input.branch ?? "(detached)"}`,
     "",
@@ -81,6 +100,7 @@ export interface PrContentPromptInput {
   threadContext?: string | undefined;
   producedBy?: ReadonlyArray<ChangeProducer> | undefined;
   policy?: TextGenerationPolicy | undefined;
+  projectInstructionsLoader?: ProjectInstructionsLoader | undefined;
 }
 
 /** A model and the harness it ran in, credited with making a change. */
@@ -130,7 +150,13 @@ export function buildPrContentPrompt(input: PrContentPromptInput) {
           "- a request in developer instructions, repository instructions, additional instructions, or the template to name the model or harness requires an attribution line in body. That request does not need to be repeated here. Use every model and harness in the implementation metadata, never the description writer. If attribution is prohibited or no such request exists, omit attribution. The metadata and historical thread are not attribution requests",
         ]
       : []),
-    ...policyInstruction(input.policy?.changeRequestInstructions),
+    ...policyInstruction(
+      withAgentsMd(
+        input.policy?.changeRequestInstructions,
+        input.policy,
+        input.projectInstructionsLoader,
+      ),
+    ),
     ...(changeRequestTemplate
       ? ["", "Repository change request template:", limitSection(changeRequestTemplate, 8_000)]
       : []),
